@@ -57,6 +57,7 @@ impl Engine {
             logger: logger.clone(),
             emit,
             default_dir: AppPaths::default_download_dir(),
+            ffmpeg: ffmpeg.clone(),
         });
         Ok(Arc::new(Engine { paths, settings, db, logger, bin, ytdlp, ffmpeg, media, queue, events, bulk_seq: AtomicU64::new(0) }))
     }
@@ -152,8 +153,10 @@ impl Engine {
         self.queue.send(Cmd::RetryFailed);
     }
     /// Annule : un traitement ffmpeg s'il y en a un, sinon le téléchargement.
+    /// Une ligne de téléchargement passe aussi par la file (conversion H.264 en cours).
     pub fn cancel(&self, id: &str) {
-        if !self.media.cancel(id) {
+        let tue = self.media.cancel(id);
+        if !tue || self.db.get(id).map_or(false, |i| !i.is_edit_row()) {
             self.queue.send(Cmd::Cancel(id.into()));
         }
     }

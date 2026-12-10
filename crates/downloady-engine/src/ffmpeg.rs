@@ -226,7 +226,7 @@ pub fn concat_args(parts: &[String], liste: &str, input: &str, output: &str, aud
 }
 
 pub struct Ffmpeg {
-    bin: Arc<BinaryManager>,
+    pub(crate) bin: Arc<BinaryManager>,
     runner: Arc<dyn ProcessRunner>,
     logger: Arc<Logger>,
     children: Mutex<HashMap<String, Killer>>,
@@ -386,6 +386,58 @@ impl Ffmpeg {
     }
 
     /// Arrête tous les processus de cette opération.
+    /// Profil compatible : réencode en H.264 une vidéo livrée dans un autre codec
+    /// (clips Twitch en HEVC, par exemple). `Ok(true)` = fichier remplacé.
+    pub async fn ensure_h264(&self, id: &str, path: &Path) -> Result<bool, String> {
+        let sonde = SpawnSpec::new(
+            &self.bin.ffprobe_path(),
+            v(&["-v", "error", "-show_entries", "stream=codec_type,codec_name:format=duration", "-of", "json", &path.to_string_lossy()]),
+        );
+        let out = crate::process::run_to_end(&*self.runner, sonde, std::time::Duration::from_secs(60), None).await;
+        if !out.ok() {
+            return Err(format!("lecture du fichier impossible : {}", out.stderr.trim()));
+        }
+        let j: serde_json::Value = serde_json::from_str(&out.stdout).map_err(|e| e.to_string())?;
+        let flux = j["streams"].as_array().cloned().unwrap_or_default();
+        let codec = |t: &str| flux.iter().find(|s| s["codec_type"] == t).and_then(|s| s["codec_name"].as_str()).map(str::to_string);
+        let Some(video) = codec("video") else { return Ok(false) };
+        if matches!(video.as_str(), "h264" | "mjpeg" | "png") {
+            return Ok(false);
+        }
+        let duree = j["format"]["duration"].as_str().and_then(|d| d.parse::<f64>().ok());
+        let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "mp4".into());
+        let tmp = path.with_extension(format!("h264-tmp.{ext}"));
+        let mut args = v(&["-y", "-i", &path.to_string_lossy(), "-map", "0:v:0", "-map", "0:a?"]);
+        args.extend(crate::h264::encoder_args());
+        if codec("audio").as_deref() == Some("aac") {
+            args.extend(v(&["-c:a", "copy"]));
+        } else {
+            args.extend(v(&["-c:a", "aac", "-b:a", AUDIO_BITRATE]));
+        }
+        if ext.eq_ignore_ascii_case("mp4") {
+            args.extend(v(&["-movflags", "+faststart"]));
+        }
+        args.push(tmp.to_string_lossy().to_string());
+        self.logger.info("ffmpeg", &format!("{} en {video} : conversion en H.264", path.display()));
+        match self.run(id, args, duree, false, None, &|_| {}).await {
+            FfResult::Done => {
+                crate::http::rename_with_retry(&tmp, path, 10).await.map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp);
+                    e.to_string()
+                })?;
+                Ok(true)
+            }
+            FfResult::Cancelled => {
+                let _ = std::fs::remove_file(&tmp);
+                Err("conversion annulée".into())
+            }
+            FfResult::Error(m) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(m)
+            }
+        }
+    }
+
     pub fn kill(&self, id: &str) -> bool {
         let g = self.children.lock().unwrap();
         let prefix = format!("{id}:");

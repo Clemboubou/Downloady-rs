@@ -8,7 +8,7 @@ use crate::events::{Emit, EngineEvent};
 use crate::ytdlp::{DlEvent, DownloadHandle, StartOptions, YtDlp};
 use downloady_core::errors::{classify_error, is_permanent, is_retriable, user_message, ErrorKind};
 use downloady_core::formats::{expected_ext, merge_format_for};
-use downloady_core::{now_ms, ActionType, DownloadItem, DownloadProgress, DownloadRequest, DownloadStatus};
+use downloady_core::{now_ms, ActionType, DownloadItem, DownloadProgress, DownloadRequest, DownloadStatus, MediaProfile};
 use downloady_store::db::ProgressRow;
 use downloady_store::{DownloadsDb, Logger, SettingsStore, RETRY_MESSAGE_PREFIX};
 use once_cell::sync::Lazy;
@@ -46,6 +46,7 @@ enum Msg {
     Job { id: String, token: u64, ev: DlEvent },
     RetryDue { id: String, gen: u64 },
     Closed { id: String, gen: u64 },
+    H264 { id: String, path: String, result: Result<bool, String> },
 }
 
 #[derive(Clone)]
@@ -101,6 +102,7 @@ pub struct QueueDeps {
     pub logger: Arc<Logger>,
     pub emit: Emit,
     pub default_dir: PathBuf,
+    pub ffmpeg: Arc<crate::ffmpeg::Ffmpeg>,
 }
 
 struct Actor {
@@ -188,6 +190,7 @@ impl Actor {
                     }
                 }
             }
+            Msg::H264 { id, path, result } => self.h264_done(&id, &path, result),
             Msg::Closed { id, gen } => {
                 if self.closing.get(&id) == Some(&gen) {
                     self.closing.remove(&id);
@@ -552,22 +555,50 @@ impl Actor {
                     self.handle_error(id, &pb);
                     return;
                 }
-                self.d.db.set_completed(id, &chemin);
-                if let Some(r) = self.runtime.remove(id) {
-                    cleanup_residues(&r.temp_paths, &self.d.logger);
+                // Profil compatible : certains sites livrent du HEVC sans l'annoncer (clips Twitch).
+                if action != ActionType::Audio && self.settings().media_profile == MediaProfile::Compatible && self.d.ffmpeg.bin.has_ffprobe() {
+                    self.d.db.set_status(id, DownloadStatus::Processing, None);
+                    self.emit_updated(id);
+                    let (ff, tx, idc, p) = (self.d.ffmpeg.clone(), self.tx.clone(), id.to_string(), chemin.clone());
+                    tokio::spawn(async move {
+                        let result = ff.ensure_h264(&idc, std::path::Path::new(&p)).await;
+                        let _ = tx.send(Msg::H264 { id: idc, path: p, result });
+                    });
+                    self.tick();
+                    return;
                 }
-                self.d.logger.info("file", &format!("{} — fichier livré : {chemin}", item.title));
-                if let Some(i) = self.d.db.get(id) {
-                    (self.d.emit)(EngineEvent::Updated(i.clone()));
-                    (self.d.emit)(EngineEvent::Finished(i));
-                }
-                self.tick();
+                self.finish(id, &chemin);
             }
             DlEvent::Error(m) => {
                 self.active.remove(id);
                 self.handle_error(id, &m);
             }
         }
+    }
+
+    fn finish(&mut self, id: &str, chemin: &str) {
+        let Some(item) = self.d.db.get(id) else { return };
+        self.d.db.set_completed(id, chemin);
+        if let Some(r) = self.runtime.remove(id) {
+            cleanup_residues(&r.temp_paths, &self.d.logger);
+        }
+        self.d.logger.info("file", &format!("{} — fichier livré : {chemin}", item.title));
+        if let Some(i) = self.d.db.get(id) {
+            (self.d.emit)(EngineEvent::Updated(i.clone()));
+            (self.d.emit)(EngineEvent::Finished(i));
+        }
+        self.tick();
+    }
+
+    fn h264_done(&mut self, id: &str, path: &str, result: Result<bool, String>) {
+        // Ligne annulée ou retirée pendant la conversion : rien à livrer.
+        if self.d.db.get(id).map_or(true, |i| i.status != DownloadStatus::Processing) {
+            return;
+        }
+        if let Err(e) = result {
+            self.d.logger.warn("file", &format!("{path} — conversion H.264 impossible, fichier d'origine gardé : {e}"));
+        }
+        self.finish(id, path);
     }
 
     fn on_progress(&mut self, id: &str, p: crate::ytdlp::RawProgress) {

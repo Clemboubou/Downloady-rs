@@ -97,7 +97,12 @@ pub fn build_video_selector(profile: MediaProfile, height: Option<u32>) -> Strin
     }
     // Le H.264 s'annonce « avc1… » (YouTube, Twitch VOD) ou « h264 » (TikTok).
     let h264 = "[vcodec~='^(avc|h264)']";
-    format!("bestvideo{h264}{cap}+bestaudio[ext=m4a]/best{h264}{cap}/bestvideo{cap}+bestaudio/best{cap}")
+    // Vidéo verticale (TikTok, Shorts) : la hauteur dépasse la borne, la largeur non.
+    let vertical = match height {
+        Some(h) => format!("/bestvideo{h264}[width<={h}]+bestaudio[ext=m4a]/best{h264}[width<={h}]"),
+        None => String::new(),
+    };
+    format!("bestvideo{h264}{cap}+bestaudio[ext=m4a]/best{h264}{cap}{vertical}/bestvideo{cap}+bestaudio/best{cap}")
 }
 
 /// Le codec vidéo annoncé est-il du H.264 ?
@@ -180,6 +185,15 @@ mod tests {
     #[test]
     fn selecteur_sans_hauteur_sans_borne() {
         assert!(!build_video_selector(MediaProfile::Compatible, None).contains("height"));
+    }
+
+    #[test]
+    fn selecteur_h264_vertical() {
+        let s = build_video_selector(MediaProfile::Compatible, Some(1080));
+        assert!(s.contains("[vcodec~='^(avc|h264)'][width<=1080]"));
+        let i = s.find("[width<=1080]").unwrap();
+        let repli = s.find("/bestvideo[height<=1080]+bestaudio").unwrap();
+        assert!(i < repli);
     }
 
     #[test]
