@@ -1,0 +1,4 @@
+[package]
+name = "downloady-engine"
+version.workspace = true
+edition.workspace = true

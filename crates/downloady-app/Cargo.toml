@@ -1,0 +1,4 @@
+[package]
+name = "downloady-app"
+version.workspace = true
+edition.workspace = true

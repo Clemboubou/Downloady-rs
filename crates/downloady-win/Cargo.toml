@@ -1,0 +1,4 @@
+[package]
+name = "downloady-win"
+version.workspace = true
+edition.workspace = true
