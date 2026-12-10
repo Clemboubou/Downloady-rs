@@ -7,16 +7,27 @@ use crate::wide::wide;
 use std::path::Path;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::UI::Shell::{
     ILCreateFromPathW, ILFree, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
     FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_SHOWNORMAL};
 
+/// Initialise COM (STA) le temps de `f`, comme l'exige le Shell.
+/// À appeler hors du fil de l'interface : l'Explorateur peut répondre lentement.
+fn with_com<T>(f: impl FnOnce() -> T) -> T {
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let r = f();
+    if hr.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    r
+}
+
 fn shell_execute(target: &str) -> Result<(), String> {
     let (verb, t) = (wide("open"), wide(target));
-    let r = unsafe { ShellExecuteW(Some(HWND::default()), PCWSTR(verb.as_ptr()), PCWSTR(t.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let r = with_com(|| unsafe { ShellExecuteW(Some(HWND::default()), PCWSTR(verb.as_ptr()), PCWSTR(t.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) });
     if r.0 as isize > 32 {
         Ok(())
     } else {
@@ -55,8 +66,7 @@ pub fn show_in_folder(path: &Path) -> Result<(), String> {
             _ => Err("Fichier introuvable : il a été déplacé ou supprimé.".into()),
         };
     }
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    with_com(|| unsafe {
         let p = wide(&path.to_string_lossy());
         let pidl = ILCreateFromPathW(PCWSTR(p.as_ptr()));
         if pidl.is_null() {
@@ -65,7 +75,7 @@ pub fn show_in_folder(path: &Path) -> Result<(), String> {
         let r = SHOpenFolderAndSelectItems(pidl, None, 0);
         ILFree(Some(pidl));
         r.map_err(|e| e.to_string())
-    }
+    })
 }
 
 /// Envoie un fichier à la corbeille (annulable depuis l'Explorateur).

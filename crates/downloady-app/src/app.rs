@@ -83,6 +83,8 @@ pub enum Message {
     OpenDownloadDir,
     OpenLogs,
     OpenUrl(String),
+    /// Échec d'une action Explorateur lancée hors du fil de l'interface (message prêt à afficher).
+    ShellFailed(String),
     Copy(String),
     Thumb(String, Option<Vec<u8>>),
     ProbeDone(String, Option<MediaProbe>),
@@ -155,6 +157,18 @@ pub struct App {
 }
 
 /// Exécute `f` sur le runtime du moteur et rend son résultat à iced.
+/// Action Shell sur un fil à part : un Explorateur lent ne fige jamais l'interface.
+fn shell_task(f: impl FnOnce() -> Result<(), String> + Send + 'static) -> Task<Message> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    Task::perform(async move { rx.await.unwrap_or(Ok(())) }, |r| match r {
+        Ok(()) => Message::ShellFailed(String::new()),
+        Err(e) => Message::ShellFailed(e),
+    })
+}
+
 pub fn on_rt<T: Send + 'static>(rt: &tokio::runtime::Handle, f: impl Future<Output = T> + Send + 'static) -> impl Future<Output = T> {
     let h = rt.spawn(f);
     async move { h.await.expect("tâche du moteur") }
@@ -592,30 +606,36 @@ impl App {
             Message::OpenPath(p) => {
                 if !self.engine.knows_file_path(&p) {
                     self.toast(ToastKind::Error, t("common.open_failed"));
-                } else if let Err(e) = downloady_win::shell::open_path(std::path::Path::new(&p)) {
-                    self.toast(ToastKind::Error, format!("{} : {e}", t("common.open_failed")));
+                } else {
+                    let fail = t("common.open_failed");
+                    return shell_task(move || downloady_win::shell::open_path(std::path::Path::new(&p)).map_err(|e| format!("{fail} : {e}")));
                 }
             }
             Message::ShowInFolder(p) => {
                 if !self.engine.knows_file_path(&p) {
                     self.toast(ToastKind::Error, t("common.show_folder_failed"));
-                } else if let Err(e) = downloady_win::shell::show_in_folder(std::path::Path::new(&p)) {
-                    self.toast(ToastKind::Error, format!("{} : {e}", t("common.show_folder_failed")));
+                } else {
+                    let fail = t("common.show_folder_failed");
+                    return shell_task(move || downloady_win::shell::show_in_folder(std::path::Path::new(&p)).map_err(|e| format!("{fail} : {e}")));
                 }
             }
             Message::OpenDownloadDir => {
                 let d = self.engine.download_dir();
-                if let Err(e) = downloady_win::shell::open_folder(std::path::Path::new(&d)) {
-                    self.toast(ToastKind::Error, crate::i18n::tf("downloads.open_dir_failed", &[("message", &e)]));
-                }
+                return shell_task(move || {
+                    downloady_win::shell::open_folder(std::path::Path::new(&d)).map_err(|e| crate::i18n::tf("downloads.open_dir_failed", &[("message", &e)]))
+                });
             }
             Message::OpenLogs => {
-                if let Err(e) = downloady_win::shell::open_folder(&self.engine.paths.logs()) {
-                    self.toast(ToastKind::Error, crate::i18n::tf("settings.logsOpenFailed", &[("message", &e)]));
-                }
+                let d = self.engine.paths.logs();
+                return shell_task(move || downloady_win::shell::open_folder(&d).map_err(|e| crate::i18n::tf("settings.logsOpenFailed", &[("message", &e)])));
             }
             Message::OpenUrl(u) => {
-                let _ = downloady_win::shell::open_url(&u);
+                return shell_task(move || downloady_win::shell::open_url(&u));
+            }
+            Message::ShellFailed(m) => {
+                if !m.is_empty() {
+                    self.toast(ToastKind::Error, m);
+                }
             }
             Message::Copy(s) => match arboard::Clipboard::new().and_then(|mut c| c.set_text(s)) {
                 Ok(()) => self.toast(ToastKind::Success, t("downloads.copied")),
