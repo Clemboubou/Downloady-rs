@@ -209,6 +209,11 @@ impl BinaryManager {
         self.has_ytdlp() && self.has_ffmpeg() && self.has_ffprobe()
     }
 
+    /// Nombre de baux yt-dlp en cours.
+    pub fn ytdlp_users(&self) -> u32 {
+        self.state.lock().unwrap().ytdlp_users
+    }
+
     pub fn acquire_ytdlp(&self) -> YtdlpLease {
         self.state.lock().unwrap().ytdlp_users += 1;
         YtdlpLease { state: self.state.clone(), exe: self.ytdlp_path(), logger: self.logger.clone() }
@@ -584,6 +589,49 @@ pub async fn extract_named(zip_path: &Path, dir: &Path, wanted: &[&str], label: 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    fn manager(dir: &Path) -> BinaryManager {
+        let runner: Arc<dyn ProcessRunner> = Arc::new(crate::process::FakeRunner::new(|_| crate::process::FakeScript::ok(vec![])));
+        BinaryManager::new(dir.to_path_buf(), runner, Arc::new(Logger::null()))
+    }
+
+    fn stage(m: &BinaryManager, contenu: &str) {
+        let p = m.dir.join("yt-dlp.new.exe");
+        std::fs::write(&p, contenu).unwrap();
+        m.state.lock().unwrap().staged = Some(Staged { path: p, version: "2099.01.01".into(), sha256: "x".into() });
+    }
+
+    #[test]
+    fn version_en_attente_appliquee_sans_process_actif() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(dir.path());
+        std::fs::write(m.ytdlp_path(), "ancien").unwrap();
+        stage(&m, "nouveau");
+        m.commit_staged().unwrap();
+        assert_eq!(std::fs::read_to_string(m.ytdlp_path()).unwrap(), "nouveau");
+        assert!(m.state.lock().unwrap().staged.is_none());
+        let restes: Vec<String> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(restes, vec!["yt-dlp.exe".to_string()]);
+    }
+
+    #[test]
+    fn remplacement_a_la_derniere_liberation() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manager(dir.path());
+        std::fs::write(m.ytdlp_path(), "ancien").unwrap();
+        let a = m.acquire_ytdlp();
+        let b = m.acquire_ytdlp();
+        stage(&m, "nouveau");
+        m.commit_staged().unwrap();
+        assert_eq!(std::fs::read_to_string(m.ytdlp_path()).unwrap(), "ancien");
+        drop(a);
+        assert_eq!(m.ytdlp_users(), 1);
+        assert_eq!(std::fs::read_to_string(m.ytdlp_path()).unwrap(), "ancien");
+        drop(b);
+        assert_eq!(m.ytdlp_users(), 0);
+        assert_eq!(std::fs::read_to_string(m.ytdlp_path()).unwrap(), "nouveau");
+        assert!(m.state.lock().unwrap().staged.is_none());
+    }
 
     #[tokio::test]
     async fn extraction_sure() {

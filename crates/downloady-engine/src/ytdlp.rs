@@ -490,16 +490,25 @@ fn tail_push(tail: &mut String, s: &str, max: usize) {
     }
 }
 
+/// Réparation d'un yt-dlp qui ne démarre plus ; remplaçable dans les tests.
+pub type RepairHook = Arc<dyn Fn() + Send + Sync>;
+
 pub struct YtDlp {
     pub bin: Arc<BinaryManager>,
     settings: Arc<SettingsStore>,
     runner: Arc<dyn ProcessRunner>,
     logger: Arc<Logger>,
+    repair: Mutex<Option<RepairHook>>,
 }
 
 impl YtDlp {
     pub fn new(bin: Arc<BinaryManager>, settings: Arc<SettingsStore>, runner: Arc<dyn ProcessRunner>, logger: Arc<Logger>) -> Self {
-        Self { bin, settings, runner, logger }
+        Self { bin, settings, runner, logger, repair: Mutex::new(None) }
+    }
+
+    /// Remplace la mise à jour réseau utilisée pour réparer yt-dlp.
+    pub fn set_repair_hook(&self, hook: RepairHook) {
+        *self.repair.lock().unwrap() = Some(hook);
     }
 
     fn spec(&self, args: Vec<String>) -> SpawnSpec {
@@ -548,8 +557,14 @@ impl YtDlp {
     async fn run_json(&self, scope: &str, url: &str, args: Vec<String>, timeout: Duration, cancel: Option<&CancelToken>) -> Result<Value, YtDlpError> {
         match self.exec_json(scope, url, args.clone(), timeout, cancel).await {
             Err(e) if e.kind == ErrorKind::Crash && !cancel.map_or(false, |c| c.is_cancelled()) => {
-                if let Err(err) = self.bin.update_ytdlp(self.settings.get_all().ytdlp_channel).await {
-                    self.logger.warn(scope, &format!("réparation de yt-dlp impossible : {err}"));
+                let hook = self.repair.lock().unwrap().clone();
+                match hook {
+                    Some(h) => h(),
+                    None => {
+                        if let Err(err) = self.bin.update_ytdlp(self.settings.get_all().ytdlp_channel).await {
+                            self.logger.warn(scope, &format!("réparation de yt-dlp impossible : {err}"));
+                        }
+                    }
                 }
                 self.exec_json(scope, url, args, timeout, cancel).await
             }
@@ -737,6 +752,91 @@ impl YtDlp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::{FakeRunner, FakeScript, Line};
+    use std::sync::atomic::AtomicUsize;
+
+    const PLANTAGE: &str = "Traceback (most recent call last):\nzlib.error: Error -3 while decompressing data: incorrect header check";
+
+    fn outils(dir: &std::path::Path, runner: Arc<FakeRunner>) -> (YtDlp, Arc<AtomicUsize>) {
+        let logger = Arc::new(Logger::null());
+        let bin = Arc::new(BinaryManager::new(dir.join("bin"), runner.clone(), logger.clone()));
+        let settings = Arc::new(SettingsStore::open(dir.join("settings.json"), logger.clone()));
+        let y = YtDlp::new(bin, settings, runner, logger);
+        let reparations = Arc::new(AtomicUsize::new(0));
+        let r2 = reparations.clone();
+        y.set_repair_hook(Arc::new(move || {
+            r2.fetch_add(1, Ordering::SeqCst);
+        }));
+        (y, reparations)
+    }
+
+    fn plante() -> FakeScript {
+        FakeScript { lines: vec![Line::Err(PLANTAGE.into())], exit: Exit::Code(1), hold: Duration::ZERO }
+    }
+
+    #[tokio::test]
+    async fn ytdlp_mort_repare_puis_reussite() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let runner = Arc::new(FakeRunner::new(move |_| {
+            if n2.fetch_add(1, Ordering::SeqCst) == 0 {
+                plante()
+            } else {
+                FakeScript::ok(vec![Line::Out(r#"{"id":"x","title":"Titre","webpage_url":"https://example.com/v","formats":[]}"#.into())])
+            }
+        }));
+        let (y, reparations) = outils(dir.path(), runner);
+        let info = y.analyze("https://example.com/v", None).await.unwrap();
+        assert_eq!(info.title, "Titre");
+        assert_eq!(reparations.load(Ordering::SeqCst), 1);
+        assert_eq!(y.bin.ytdlp_users(), 0);
+    }
+
+    #[tokio::test]
+    async fn deux_plantages_erreur_crash_une_reparation() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FakeRunner::new(|_| plante()));
+        let (y, reparations) = outils(dir.path(), runner.clone());
+        let e = y.analyze("https://example.com/v", None).await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Crash);
+        assert!(e.message.starts_with("yt-dlp n’a pas pu démarrer"), "{}", e.message);
+        assert_eq!(reparations.load(Ordering::SeqCst), 1);
+        assert_eq!(runner.calls().len(), 2);
+        assert_eq!(y.bin.ytdlp_users(), 0);
+    }
+
+    #[tokio::test]
+    async fn start_garde_le_bail_jusqu_a_la_fermeture() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FakeRunner::new(|_| FakeScript { lines: vec![], exit: Exit::Code(0), hold: Duration::from_secs(30) }));
+        let (y, _) = outils(dir.path(), runner);
+        let o = StartOptions {
+            url: "https://example.com/v".into(),
+            format_selector: "best".into(),
+            output_template: dir.path().join("%(title)s.%(ext)s").to_string_lossy().into(),
+            merge_format: None,
+            audio_only: Some(false),
+            subtitle_lang: None,
+            section: None,
+            client_index: 0,
+            cookie_file: None,
+            user_agent: None,
+        };
+        let h = y.start(o, |_| {}).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(y.bin.ytdlp_users(), 1);
+        h.kill();
+        h.closed().await;
+        for _ in 0..100 {
+            if y.bin.ytdlp_users() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(y.bin.ytdlp_users(), 0);
+    }
+
     use serde_json::json;
 
     #[test]

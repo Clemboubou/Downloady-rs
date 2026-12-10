@@ -12,6 +12,7 @@ pub mod http;
 pub mod media;
 pub mod process;
 pub mod queue;
+pub mod updater;
 mod winjob;
 pub mod ytdlp;
 
