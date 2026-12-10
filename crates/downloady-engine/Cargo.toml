@@ -2,3 +2,26 @@
 name = "downloady-engine"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+
+[dependencies]
+downloady-core.workspace = true
+downloady-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+once_cell.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+uuid.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
