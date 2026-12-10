@@ -36,7 +36,7 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 dirs = "6"
-iced = { version = "0.13", features = ["tokio", "image", "advanced"] }
+iced = { version = "0.13", default-features = false, features = ["tiny-skia", "tokio", "image", "advanced"] }
 arboard = "3"
 rfd = "0.15"
 raw-window-handle = "0.6"

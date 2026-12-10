@@ -36,7 +36,7 @@ fn main() {
 
     // Moteur sur son propre runtime (iced garde le sien pour l'interface).
     let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(
-        tokio::runtime::Builder::new_multi_thread().enable_all().thread_name("downloady-engine").build().unwrap_or_else(|e| fatal(&e.to_string())),
+        tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("downloady-engine").build().unwrap_or_else(|e| fatal(&e.to_string())),
     ));
     let instance_rx = match rt.block_on(claim(&args)) {
         Claim::Primary(rx) => rx,

@@ -83,7 +83,7 @@ async fn main() {
         };
         match e.add(&req).await {
             Ok(item) => {
-                println!("ANALYSE OK  {:>4.1} s  {} — {} ({} formats)", t0.elapsed().as_secs_f64(), c.url, info.title, info.formats.len());
+                println!("ANALYSE OK  {} ms  {} — {} ({} formats)", t0.elapsed().as_millis(), c.url, info.title, info.formats.len());
                 attendus.push((item.id, c.url.clone(), Instant::now()));
             }
             Err(m) => println!("AJOUT KO    {} — {m}", c.url),
@@ -124,7 +124,7 @@ async fn main() {
         let taille = v["format"]["size"].as_str().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0) / 1e6;
         let duree = v["format"]["duration"].as_str().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
         let nom = std::path::Path::new(&f).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        println!("TERMINÉ     {:>5.1} s  {url}\n            {nom} — {taille:.1} Mo, {duree:.0} s, {}", t.elapsed().as_secs_f64(), flux.join(", "));
+        println!("TERMINÉ     {} ms  {url}\n            {nom} — {taille:.1} Mo, {duree:.0} s, {}", t.elapsed().as_millis(), flux.join(", "));
     }
     for r in &restants {
         let url = &attendus.iter().find(|a| &a.0 == r).unwrap().1;

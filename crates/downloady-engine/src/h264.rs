@@ -13,7 +13,7 @@ fn candidats() -> Vec<(&'static str, Vec<String>)> {
     vec![
         (
             "h264_nvenc",
-            v(&["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "24", "-b:v", "0", "-maxrate", "50M", "-bufsize", "100M", "-pix_fmt", "yuv420p"]),
+            v(&["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "24", "-b:v", "0", "-maxrate", "50M", "-bufsize", "100M", "-pix_fmt", "yuv420p"]),
         ),
         ("h264_qsv", v(&["-c:v", "h264_qsv", "-global_quality", "23", "-maxrate", "50M", "-bufsize", "100M", "-pix_fmt", "nv12"])),
         ("h264_amf", v(&["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-pix_fmt", "yuv420p"])),

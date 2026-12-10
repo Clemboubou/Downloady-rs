@@ -497,7 +497,8 @@ impl App {
                 self.geom_dirty = Some(Instant::now());
             }
             Message::WinMoved(p) => {
-                if !self.maximized {
+                // Fenêtre réduite : Windows la place en (-32000, -32000), à ne pas retenir.
+                if !self.maximized && p.x > -30000.0 && p.y > -30000.0 {
                     self.geom.x = Some(p.x as i32);
                     self.geom.y = Some(p.y as i32);
                     self.geom_dirty = Some(Instant::now());
@@ -506,7 +507,8 @@ impl App {
             Message::WinResized(s) => {
                 self.width = s.width;
                 if let Some(id) = self.window {
-                    if !self.maximized && s.width > 0.0 {
+                    let reduite = s.width < downloady_store::window_state::MIN_WIDTH as f32 || s.height < downloady_store::window_state::MIN_HEIGHT as f32;
+                    if !self.maximized && !reduite {
                         self.geom.width = s.width as u32;
                         self.geom.height = s.height as u32;
                         self.geom_dirty = Some(Instant::now());
